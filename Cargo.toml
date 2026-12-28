@@ -1,0 +1,25 @@
+[package]
+name = "leaf-bio"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+description = "A Leaf extension that views sequence, alignment, variant and annotation files."
+license = "MIT"
+authors = ["williamrowell"]
+repository = "https://github.com/williamrowell/leaf-bio"
+readme = "README.md"
+publish = false
+
+[dependencies]
+bzip2 = "0.6.1"
+flate2 = "1.2.0"
+libc = "0.2.192"
+liblzma = { version = "0.4.9", features = ["static"] }
+noodles = { version = "0.122.0", features = ["bam", "bcf", "bgzf", "core", "cram", "csi", "fasta", "sam", "tabix", "vcf"] }
+serde_json = "1.0.157"
+zstd = "0.14.6"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1

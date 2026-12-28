@@ -1,0 +1,46 @@
+id = "bio"
+version = "0.1.0"
+api = 1
+author = "williamrowell"
+description = "View FASTA, FASTQ, SAM, BAM, CRAM, VCF, BCF, BED, GFF and GTF files, plain or compressed. Reads local files only."
+executable = "leaf-bio"
+
+[settings.view]
+type = "string"
+default = "records"
+choices = ["records", "detail", "raw", "header", "stats"]
+description = "The view to open when no --view is given."
+
+[settings.records]
+type = "integer"
+default = 100
+min = 1
+max = 1000
+description = "How many records to show at once."
+
+[settings.reference]
+type = "string"
+default = ""
+description = "The reference FASTA for CRAM files when no --reference is given. Use a full path or ~."
+
+[settings.width]
+type = "integer"
+default = 0
+min = 0
+max = 1000
+description = "The text width in columns. 0 uses the width of the terminal."
+
+[[prompts]]
+name = "file"
+title = "File"
+placeholder = "~/data/reads.bam, or leave empty to list this folder"
+
+[[prompts]]
+name = "region"
+title = "Region"
+placeholder = "chr1:1,000-2,000, or leave empty for the whole file"
+
+[[prompts]]
+name = "view"
+title = "View"
+choices = ["records", "detail", "raw", "header", "stats"]

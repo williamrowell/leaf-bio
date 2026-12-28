@@ -1,0 +1,83 @@
+# Builds a draft release from a tag such as v0.1.0. Nothing is public until
+# someone publishes the draft. See RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-26
+          - target: x86_64-apple-darwin
+            os: macos-26
+          # The oldest glibc that Leaf itself supports.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Check that the tag matches both versions
+        run: |
+          python3 - <<'PY'
+          import os, tomllib
+          tag = os.environ["GITHUB_REF_NAME"]
+          package = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
+          manifest = tomllib.load(open("extension/extension.toml", "rb"))["version"]
+          assert tag == f"v{package}" == f"v{manifest}", (tag, package, manifest)
+          PY
+      - run: rustup update stable && rustup default stable && rustup target add "$TARGET"
+      - run: cargo build --release --locked --target "$TARGET"
+      - name: Test what this machine can run
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: |
+          cargo test --locked
+          python3 -m pip install pysam==0.24.1
+          python3 tests/against_htslib.py "target/$TARGET/release/leaf-bio"
+      - run: mkdir dist && cp "target/$TARGET/release/leaf-bio" "dist/leaf-bio-$TARGET"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: leaf-bio-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Add the catalog files, licenses and checksums
+        run: |
+          rustup update stable && rustup default stable
+          python3 scripts/listing.py dist > listing.toml
+          python3 scripts/licenses.py > dist/THIRD_PARTY_LICENSES.txt
+          cp listing.toml extension/extension.toml LICENSE dist/
+          cd dist && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md."
