@@ -9,6 +9,7 @@ mod format;
 mod region;
 mod source;
 mod stats;
+mod table;
 mod text;
 mod view;
 
@@ -31,6 +32,8 @@ const USAGE: &str = "leaf bio FILE [REGION] [options]
   --region chr1:1,000-2,000                1-based, both ends included
   --records 100                            how many records to show
   --skip 100                               how many records to pass over first
+  --columns POS,MAPQ,NM                    the table's columns, +NM adds and -TLEN drops
+  --width 300                              the text width, such as for `| less -S`
   --reference ref.fa                       the FASTA a CRAM file was made with
   --format bam                             read the file as this format
 
@@ -53,6 +56,7 @@ struct Options {
     reference: Option<PathBuf>,
     format: Option<Format>,
     width: usize,
+    columns: Option<String>,
     /// The command that gives the same view, without `--skip`.
     again: String,
 }
@@ -70,6 +74,8 @@ impl Options {
         let mut records = settings["records"].as_u64().unwrap_or(100);
         let mut reference = text("reference");
         let (mut file, mut region, mut format, mut skip) = (None, None, None, 0);
+        let (mut columns, mut given_mode) = (None, false);
+        let mut width = settings["width"].as_u64().filter(|w| *w > 0);
         let args: Vec<&str> = request["args"]
             .as_array()
             .into_iter()
@@ -103,6 +109,7 @@ impl Options {
                 && name != "records"
             {
                 mode = name.to_owned();
+                given_mode = true;
                 again.push(arg.into());
                 continue;
             }
@@ -116,6 +123,8 @@ impl Options {
                 "--skip",
                 "--reference",
                 "--format",
+                "--columns",
+                "--width",
             ];
             if !known.contains(&flag) {
                 return Err(format!(
@@ -139,7 +148,12 @@ impl Options {
             };
             match flag {
                 "--file" => file = Some(value),
-                "--view" => mode = value,
+                "--view" => {
+                    mode = value;
+                    given_mode = true;
+                }
+                "--columns" => columns = Some(value),
+                "--width" => width = Some(number(10_000)?).filter(|w| *w > 0),
                 "--region" | "-r" => region = Some(value),
                 "--records" | "-n" => records = number(1000)?.max(1),
                 "--skip" => skip = number(u64::MAX)?,
@@ -152,10 +166,14 @@ impl Options {
                 }
             }
         }
-        let width = settings["width"]
-            .as_u64()
-            .filter(|w| *w > 0)
-            .map(|w| (w as usize).max(30));
+        // Only the table has columns, so asking for them asks for the table.
+        if columns.is_some() && mode != "records" {
+            if given_mode {
+                return Err(format!("--columns works with --view records, not {mode}."));
+            }
+            mode = "records".into();
+        }
+        let width = width.map(|w| (w as usize).max(30));
         Ok(Self {
             file,
             region,
@@ -167,6 +185,7 @@ impl Options {
             reference: reference.map(|path| caller::resolve(&path)).transpose()?,
             format,
             width: width.or_else(caller::width).unwrap_or(120),
+            columns,
             again: again.join(" "),
         })
     }
@@ -267,6 +286,7 @@ impl Sink for Live<'_> {
 
 fn show(
     options: &Options,
+    settings: &Value,
     file: &str,
     output: &Output,
     started: Instant,
@@ -276,7 +296,7 @@ fn show(
     facts.extend(source.compression.title().map(str::to_owned));
     facts.push(text::bytes(source.size));
     let title = vec![source::name(&source.path), facts.join(" · ")];
-    let view = View::new(
+    let mut view = View::new(
         options.mode,
         source.format,
         options.width,
@@ -284,6 +304,20 @@ fn show(
         options.records,
         title,
     );
+    match table::setting(source.format) {
+        Some(key) => {
+            let saved = settings[key].as_str().unwrap_or("");
+            let columns = table::choose(std::mem::take(&mut view.columns), saved);
+            view.columns = table::choose(columns, options.columns.as_deref().unwrap_or(""));
+        }
+        None if options.columns.is_some() => {
+            let title = source.format.title();
+            return Err(format!(
+                "--columns doesn't work for {title}, which aren't shown as a table."
+            ));
+        }
+        None => {}
+    }
     let mut live = Live {
         view,
         output,
@@ -377,7 +411,7 @@ fn main() {
         return;
     };
     let output = Output::new(format!("Reading {}", text::clean(file)));
-    match show(&options, file, &output, started) {
+    match show(&options, &request["settings"], file, &output, started) {
         Ok(text) => output.send(&json!({ "text": text })),
         Err(problem) => output.send(&json!({ "error": problem })),
     }
@@ -410,6 +444,14 @@ mod tests {
         let options = parse(&["/my reads.fq", "--skip", "5", "-n", "9"]).unwrap();
         assert_eq!(options.again, "leaf bio '/my reads.fq' -n 9");
         assert_eq!((options.skip, options.records), (5, 9));
+    }
+
+    #[test]
+    fn columns_and_width_carry_over_to_the_next_page() {
+        let options = parse(&["/a", "--columns", "-TLEN,+NM", "--width", "300"]).unwrap();
+        assert_eq!(options.columns.as_deref(), Some("-TLEN,+NM"));
+        assert_eq!(options.width, 300);
+        assert_eq!(options.again, "leaf bio /a --columns -TLEN,+NM --width 300");
     }
 
     #[test]

@@ -30,6 +30,26 @@ min = 0
 max = 1000
 description = "The text width in columns. 0 uses the width of the terminal."
 
+[settings.bam_columns]
+type = "string"
+default = ""
+description = "The table columns for SAM, BAM and CRAM, such as +NM,-TLEN or QNAME,POS,NM,HP. Empty shows the usual ones."
+
+[settings.vcf_columns]
+type = "string"
+default = ""
+description = "The table columns for VCF and BCF, such as +DP,-INFO. Empty shows the usual ones."
+
+[settings.bed_columns]
+type = "string"
+default = ""
+description = "The table columns for BED, such as CHROM,START,END. Empty shows the usual ones."
+
+[settings.gff_columns]
+type = "string"
+default = ""
+description = "The table columns for GFF and GTF, such as +gene_name,-ATTRIBUTES. Empty shows the usual ones."
+
 [[prompts]]
 name = "file"
 title = "File"

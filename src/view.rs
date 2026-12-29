@@ -8,6 +8,7 @@ use crate::format::Format;
 use crate::region::{Region, cells, cigar_span};
 use crate::source::{Fasta, Fastq, PREVIEW, Record, name, names};
 use crate::stats::Stats;
+use crate::table;
 use crate::text::{self, Table, clean, clip, commas, count, encoded, long, percent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,9 +33,6 @@ impl Mode {
     }
 }
 
-/// The most genotype columns in the variant table.
-const SAMPLES: usize = 6;
-
 /// How many header entries of one kind are listed.
 const ENTRIES: usize = 60;
 
@@ -54,16 +52,18 @@ pub struct View {
     pub seen: u64,
     pub more: bool,
     pub started: bool,
+    /// The names of the columns in the `records` table.
+    pub columns: Vec<String>,
     region: Option<String>,
     variants: Meta,
 }
 
 /// What a VCF header says about its fields and samples.
 #[derive(Default)]
-struct Meta {
-    info: BTreeMap<String, String>,
-    format: BTreeMap<String, String>,
-    samples: Vec<String>,
+pub struct Meta {
+    pub info: BTreeMap<String, String>,
+    pub format: BTreeMap<String, String>,
+    pub samples: Vec<String>,
 }
 
 impl View {
@@ -89,6 +89,7 @@ impl View {
             seen: 0,
             more: false,
             started: false,
+            columns: table::choose(Vec::new(), &table::defaults(format).join(",")),
             region: None,
             variants: Meta::default(),
         }
@@ -185,8 +186,11 @@ impl View {
                 self.stats.lines(self.width)
             }
             Mode::Raw => self.records.iter().map(|r| self.raw(r)).collect(),
-            Mode::Detail => self.records.iter().map(|r| self.detail(r) + "\n").collect(),
-            Mode::Records => self.overview(&mut foot),
+            Mode::Detail => {
+                head.extend(self.format_key());
+                self.records.iter().map(|r| self.detail(r) + "\n").collect()
+            }
+            Mode::Records => self.overview(&mut head, &mut foot),
         };
         for block in &mut blocks {
             *block = clean(block);
@@ -223,6 +227,32 @@ impl View {
         }
         out.extend(self.notes.iter().map(|n| clip(&clean(n), 1000)));
         out.join("\n")
+    }
+
+    /// Explains the sample fields of the variants on this page, once.
+    fn format_key(&self) -> Vec<String> {
+        if !self.format.is_variant() {
+            return Vec::new();
+        }
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        for record in &self.records {
+            let Record::Line(line) = record else { continue };
+            for key in line.split('\t').nth(8).unwrap_or("").split(':') {
+                if let Some(about) = self.variants.format.get(key)
+                    && rows.len() < ENTRIES
+                    && !rows.iter().any(|(k, _)| *k == key)
+                {
+                    rows.push((key, clip(&clean(about), 200)));
+                }
+            }
+        }
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let mut out = vec!["Sample fields".to_owned()];
+        out.extend(columns(&rows).lines().map(|l| format!("  {l}")));
+        out.push(String::new());
+        out
     }
 
     fn is_table(&self) -> bool {
@@ -301,7 +331,7 @@ impl View {
         }
     }
 
-    fn overview(&self, foot: &mut Vec<String>) -> Vec<String> {
+    fn overview(&self, head: &mut Vec<String>, foot: &mut Vec<String>) -> Vec<String> {
         if self.records.is_empty() {
             return Vec::new();
         }
@@ -313,30 +343,50 @@ impl View {
                 _ => None,
             })
             .collect();
-        let table = match self.format {
-            Format::Fasta | Format::Fastq => {
-                if self.format == Format::Fastq {
-                    foot.push(text::LEGEND.into());
-                }
-                return self.records.iter().map(|r| self.sequence(r)).collect();
+        if matches!(self.format, Format::Fasta | Format::Fastq) {
+            if self.format == Format::Fastq {
+                foot.push(text::LEGEND.into());
             }
-            Format::Sam | Format::Bam | Format::Cram => alignments(&lines),
-            Format::Vcf | Format::Bcf => {
-                let left = self.variants.samples.len().saturating_sub(SAMPLES);
-                if left > 0 {
-                    foot.push(format!(
-                        "{} more not shown. Use --view detail or --view raw.",
-                        count(left as u64, "sample")
-                    ));
-                }
-                self.variant_table(&lines)
+            return self.records.iter().map(|r| self.sequence(r)).collect();
+        }
+        let (table, unknown) = table::table(
+            self.format,
+            &lines,
+            &self.columns,
+            &self.variants,
+            self.width,
+        );
+        if self.format.is_alignment() {
+            let key = table::tag_key(&lines, &self.columns, self.width);
+            if !key.is_empty() {
+                head.extend(key);
+                head.push(String::new());
             }
-            Format::Bed => {
-                foot.push("BED starts count from 0. LENGTH is END minus START.".into());
-                intervals(&lines)
-            }
-            Format::Gff | Format::Gtf => features(&lines),
-        };
+        }
+        let left = self.variants.samples.len().saturating_sub(table::SAMPLES);
+        if left > 0
+            && self
+                .columns
+                .iter()
+                .any(|c| c == "SAMPLES" || c.starts_with("FORMAT/"))
+        {
+            foot.push(format!(
+                "{} more not shown. Name them in --columns, or use --view detail.",
+                count(left as u64, "sample")
+            ));
+        }
+        if self.format == Format::Bed {
+            foot.push("BED starts count from 0. LENGTH is END minus START.".into());
+        }
+        if !unknown.is_empty() {
+            foot.push(clip(
+                &format!(
+                    "No column named {} on this page.",
+                    clean(&unknown.join(" or "))
+                ),
+                500,
+            ));
+        }
         table.lines(self.width)
     }
 
@@ -458,11 +508,9 @@ impl View {
                 parts.next(),
                 parts.next().unwrap_or(""),
             );
-            let label = tag_name(tag);
-            let value = if label.is_empty() {
-                long(value)
-            } else {
-                format!("{} ({label})", long(value))
+            let value = match table::tag_meaning(tag) {
+                None => long(value),
+                Some(about) => format!("{} ({about})", long(value)),
             };
             rows.push((tag, value));
         }
@@ -535,54 +583,12 @@ impl View {
                 table.row(row);
             }
             out += &format!("\n{}\n", table.lines(self.width).join("\n"));
-            for key in keys {
-                if let Some(about) = self.variants.format.get(key) {
-                    out += &format!("{key}: {about}\n");
-                }
-            }
             let left = (cells.len() - 9).saturating_sub(ENTRIES);
             if left > 0 {
                 out += &format!("{} more\n", count(left as u64, "sample"));
             }
         }
         out
-    }
-
-    fn variant_table(&self, lines: &[Vec<&str>]) -> Table {
-        let mut heads: Vec<String> = [
-            "CHROM", ">POS", "ID", "REF", "ALT", ">QUAL", "FILTER", "TYPE",
-        ]
-        .map(String::from)
-        .into();
-        let shown: Vec<_> = self.variants.samples.iter().take(SAMPLES).collect();
-        heads.extend(shown.iter().map(|s| (*s).clone()));
-        heads.push("INFO".into());
-        let mut table = Table::new(heads);
-        for cells in lines {
-            let get = |i: usize| cells.get(i).copied().unwrap_or("");
-            let mut row: Vec<String> = [0, 1].map(|i| get(i).to_owned()).into();
-            row.extend([2, 3, 4].map(|i| clip(get(i), 24)));
-            row.extend([
-                get(5).to_owned(),
-                clip(get(6), 20),
-                variant_kind(get(3), get(4)).into(),
-            ]);
-            let genotyped = get(8).split(':').next() == Some("GT");
-            for i in 0..shown.len() {
-                let cell = get(9 + i);
-                row.push(clip(
-                    if genotyped {
-                        cell.split(':').next().unwrap_or("")
-                    } else {
-                        cell
-                    },
-                    12,
-                ));
-            }
-            row.push(clip(get(7), self.width));
-            table.row(row);
-        }
-        table
     }
 
     fn header_blocks(&self) -> Vec<String> {
@@ -833,7 +839,7 @@ fn paired(bases: &[u8], scores: &[u8], width: usize) -> String {
     out.trim_end().to_owned()
 }
 
-fn read_length(cells: &[&str]) -> u64 {
+pub fn read_length(cells: &[&str]) -> u64 {
     if cells[9] != "*" {
         return cells[9].len() as u64;
     }
@@ -879,77 +885,6 @@ fn flag_words(flag: u16) -> Vec<&'static str> {
     }
 }
 
-/// A flag in a few characters, such as `R1 + dup`.
-fn flag_short(flag: u16) -> String {
-    let mut out = Vec::new();
-    match flag & 0xc0 {
-        0x40 => out.push("R1"),
-        0x80 => out.push("R2"),
-        _ => {}
-    }
-    out.push(match flag & 0x14 {
-        0 => "+",
-        0x10 => "-",
-        _ => "unmapped",
-    });
-    for (bit, word) in [
-        (0x100, "sec"),
-        (0x800, "supp"),
-        (0x400, "dup"),
-        (0x200, "fail"),
-    ] {
-        if flag & bit != 0 {
-            out.push(word);
-        }
-    }
-    out.join(" ")
-}
-
-fn tag_name(tag: &str) -> &'static str {
-    match tag {
-        "AS" => "alignment score",
-        "BC" => "sample barcode",
-        "CB" => "cell barcode",
-        "HP" => "haplotype",
-        "MC" => "mate CIGAR",
-        "MD" => "mismatched positions",
-        "MQ" => "mate mapping quality",
-        "NH" => "hits for this read",
-        "NM" => "edit distance",
-        "PS" => "phase set",
-        "RG" => "read group",
-        "SA" => "other alignments of this read",
-        "UB" => "molecular barcode",
-        "XS" => "next best score",
-        _ => "",
-    }
-}
-
-fn alignments(lines: &[Vec<&str>]) -> Table {
-    let mut table = Table::new([
-        "REF", ">POS", "READ", "STRAND", ">MAPQ", "CIGAR", ">TLEN", ">LEN", "SEQ",
-    ]);
-    for cells in lines {
-        if cells.len() < 11 {
-            table.row(cells.iter().take(9).map(|c| clip(c, 40)).collect());
-            continue;
-        }
-        let flag = flag_short(cells[1].parse().unwrap_or(0));
-        table.row(vec![
-            cells[2].into(),
-            cells[3].into(),
-            clip(cells[0], 40),
-            flag,
-            cells[4].into(),
-            clip(cells[5], 30),
-            cells[8].into(),
-            read_length(cells).to_string(),
-            clip(cells[9], 400),
-        ]);
-    }
-    table
-}
-
 pub fn variant_kind(reference: &str, alternates: &str) -> &'static str {
     let mut kinds = alternates.split(',').map(|alt| allele_kind(reference, alt));
     let first = kinds.next().unwrap_or("none");
@@ -979,7 +914,7 @@ pub fn allele_kind(reference: &str, alt: &str) -> &'static str {
     }
 }
 
-const BED_NAMES: [&str; 12] = [
+pub const BED_NAMES: [&str; 12] = [
     "chrom",
     "start",
     "end",
@@ -993,32 +928,6 @@ const BED_NAMES: [&str; 12] = [
     "block sizes",
     "block starts",
 ];
-
-fn intervals(lines: &[Vec<&str>]) -> Table {
-    let extra = lines.iter().map(Vec::len).max().unwrap_or(3).clamp(3, 12);
-    let mut heads: Vec<String> = ["CHROM", ">START", ">END", ">LENGTH"]
-        .map(String::from)
-        .into();
-    // Other formats based on BED share only the first six columns.
-    let named = if extra == 12 { 12 } else { 6 };
-    heads.extend((3..extra).map(|i| {
-        if i < named {
-            BED_NAMES[i].to_uppercase()
-        } else {
-            format!("COLUMN {}", i + 1)
-        }
-    }));
-    let mut table = Table::new(heads);
-    for cells in lines {
-        let get = |i: usize| cells.get(i).copied().unwrap_or("");
-        let size = get(1).parse::<u64>().ok().zip(get(2).parse::<u64>().ok());
-        let size = size.map_or("?".into(), |(s, e)| commas(e.saturating_sub(s)));
-        let mut row = vec![get(0).into(), get(1).into(), get(2).into(), size];
-        row.extend((3..extra).map(|i| clip(get(i), 40)));
-        table.row(row);
-    }
-    table
-}
 
 fn fields(names: &[&str], cells: &[&str]) -> String {
     let label = |i: usize| {
@@ -1035,7 +944,7 @@ fn fields(names: &[&str], cells: &[&str]) -> String {
 }
 
 /// Attributes from `ID=x;Name=y` or `gene_id "x"; gene_name "y";`.
-fn attributes(text: &str) -> Vec<(String, String)> {
+pub fn attributes(text: &str) -> Vec<(String, String)> {
     let mut parts = vec![String::new()];
     let mut quoted = false;
     for c in text.chars() {
@@ -1067,54 +976,6 @@ fn unescape(text: &str) -> String {
         i += if code.is_some() { 3 } else { 1 };
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-fn features(lines: &[Vec<&str>]) -> Table {
-    let mut table = Table::new([
-        "SEQUENCE",
-        "TYPE",
-        ">START",
-        ">END",
-        ">LENGTH",
-        "STRAND",
-        "NAME",
-        "SOURCE",
-        "ATTRIBUTES",
-    ]);
-    for cells in lines {
-        let get = |i: usize| cells.get(i).copied().unwrap_or("");
-        let all = attributes(get(8));
-        let find = |keys: &[&str]| {
-            let found = keys
-                .iter()
-                .find_map(|k| all.iter().find(|(key, v)| key == k && !v.is_empty()));
-            found.map(|(_, v)| v.clone()).unwrap_or_default()
-        };
-        let name = find(&[
-            "Name",
-            "gene_name",
-            "gene",
-            "ID",
-            "transcript_id",
-            "gene_id",
-            "Parent",
-        ]);
-        let size = get(3).parse::<u64>().ok().zip(get(4).parse::<u64>().ok());
-        let size = size.map_or("?".into(), |(s, e)| commas((e + 1).saturating_sub(s)));
-        let list: Vec<_> = all.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        table.row(vec![
-            get(0).into(),
-            get(2).into(),
-            get(3).into(),
-            get(4).into(),
-            size,
-            get(6).into(),
-            clip(&name, 40),
-            clip(get(1), 20),
-            clip(&list.join("; "), 400),
-        ]);
-    }
-    table
 }
 
 fn feature(cells: &[&str]) -> String {

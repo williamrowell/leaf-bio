@@ -36,9 +36,24 @@ leaf bio calls.vcf.gz --detail             # every field, with its meaning from 
 leaf bio reads.fastq.gz --stats            # a summary of the whole file
 leaf bio reads.cram --reference ref.fa     # CRAM with its bases
 leaf bio genes.gff3 --skip 100             # the next page
+leaf bio reads.bam --columns +CIGAR,+HP    # more columns
+leaf bio calls.vcf.gz --width 300 | less -S   # a wide table that scrolls sideways
 ```
 
 The views are `records`, `detail`, `raw`, `header` and `stats`. Regions are 1-based and include both ends for every format, BED too. `chr1:500` is one position and `chr1:500-` runs to the end. Without an index a region still works, by reading through the file.
+
+### Columns
+
+`--columns` picks the columns of the `records` table, in order. `+NAME` adds one to the usual columns and `-NAME` drops one, such as `--columns +NM,-TLEN`.
+
+| Files | Usual columns | Also |
+| --- | --- | --- |
+| SAM, BAM, CRAM | `RNAME POS QNAME FLAGS MAPQ TLEN LEN TAGS` | `FLAG CIGAR RNEXT PNEXT SEQ QUAL END`, and any tag, such as `NM` |
+| VCF, BCF | `CHROM POS ID REF ALT QUAL FILTER TYPE SAMPLES INFO` | any INFO field, such as `DP`, any sample by name, and `FORMAT/DP` for each sample |
+| BED | `CHROM START END LENGTH NAME SCORE STRAND` and the rest | a column number, such as `7` |
+| GFF, GTF | `SEQUENCE TYPE START END LENGTH STRAND NAME SOURCE ATTRIBUTES` | `SCORE PHASE`, and any attribute, such as `gene_name` |
+
+`FLAGS` gives the read, its strand and marks such as `dup`. `TAGS` gives short tags as `NM:1` and only names long ones, as `[MD]`. A tag with a column of its own shows its whole value. `SAMPLES` and `FORMAT/` cover the first 6 samples. `INFO/DP` works too, for an INFO field with the same name as something else.
 
 In Rex, **Leaf: Bio** asks for the file, region and view.
 
@@ -50,7 +65,10 @@ view = "records"
 records = 100
 reference = "~/refs/GRCh38.fa"
 width = 0
+bam_columns = "+HP,-TLEN"   # and vcf_columns, bed_columns, gff_columns
 ```
+
+`--columns` with only `+` and `-` changes these saved columns for one run.
 
 ## Limits
 
