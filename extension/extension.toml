@@ -1,5 +1,5 @@
 id = "bio"
-version = "0.1.0"
+version = "0.2.0"
 api = 1
 author = "williamrowell"
 description = "View FASTA, FASTQ, SAM, BAM, CRAM, VCF, BCF, BED, GFF and GTF files, plain or compressed. Reads local files only."

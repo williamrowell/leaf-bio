@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - `--columns` picks the columns of a table, including BAM tags, VCF INFO and FORMAT fields and GFF attributes. The settings `bam_columns`, `vcf_columns`, `bed_columns` and `gff_columns` keep a choice.
 - `--width` sets the text width for one run, such as for `| less -S`.
